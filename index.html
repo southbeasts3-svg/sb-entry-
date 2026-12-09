@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>South Beasts · Entry</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0d0d0f; color: #fff; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+  .wrap { max-width: 480px; margin: 0 auto; padding: 18px 16px 40px; }
+  h1 { margin: 6px 0 2px; text-align: center; letter-spacing: 3px; font-size: 22px; }
+  .sub { text-align: center; color: #888; font-size: 12px; letter-spacing: 2px; margin-bottom: 18px; }
+  input { width: 100%; padding: 14px; border-radius: 10px; border: 1px solid #333; background: #16161a; color: #fff; font-size: 17px; }
+  button { width: 100%; padding: 15px; border: 0; border-radius: 10px; font-size: 16px; font-weight: 700; cursor: pointer; margin-top: 10px; }
+  button:disabled { opacity: .6; }
+  .gold { background: #e6c36a; color: #111; }
+  .dark { background: #26262c; color: #fff; }
+  .msg { min-height: 22px; margin-top: 10px; color: #ff7a7a; text-align: center; }
+  .stats { display: flex; justify-content: space-between; align-items: center; background: #16161a; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; font-size: 15px; }
+  .stats b { color: #e6c36a; font-size: 20px; }
+  #reader { width: 100%; border-radius: 12px; overflow: hidden; background: #000; min-height: 120px; }
+  .row { display: flex; gap: 8px; margin-top: 12px; }
+  .row input { flex: 1; }
+  .row button { width: auto; margin: 0; padding: 0 18px; }
+  .toggle { display: flex; align-items: center; gap: 10px; margin: 14px 2px 4px; color: #ccc; font-size: 15px; }
+  .toggle input { width: 22px; height: 22px; }
+  .small { font-size: 12px; color: #666; text-align: center; margin-top: 16px; }
+  .hidden { display: none !important; }
+
+  #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 24px; text-align: center; z-index: 10; }
+  #overlay.valid, #overlay.entered { background: #0f7a3a; }
+  #overlay.used { background: #c26a00; }
+  #overlay.invalid, #overlay.error { background: #b3261e; }
+  #overlay.checking { background: #1d1d22; }
+  .big { font-size: 72px; line-height: 1; }
+  .title { font-size: 32px; font-weight: 800; margin: 14px 0 8px; letter-spacing: 1px; }
+  .detail { font-size: 19px; line-height: 1.6; margin-bottom: 20px; white-space: pre-line; }
+  #overlay button { max-width: 420px; }
+  .white { background: #fff; color: #111; font-size: 18px; padding: 18px; }
+  .ghost { background: rgba(0,0,0,.28); color: #fff; }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <h1>SOUTH BEASTS</h1>
+  <div class="sub">ENTRY CONTROL</div>
+
+  <div id="loginView">
+    <input id="pin" type="password" inputmode="numeric" placeholder="Staff PIN" autocomplete="off">
+    <button class="gold" id="loginBtn" onclick="login()">START</button>
+    <div class="msg" id="loginMsg"></div>
+  </div>
+
+  <div id="appView" class="hidden">
+    <div class="stats">
+      <span>Inside</span>
+      <span><b id="inCount">0</b> / <span id="totalCount">0</span></span>
+    </div>
+
+    <div id="reader"></div>
+    <div class="msg" id="camMsg"></div>
+
+    <label class="toggle"><input type="checkbox" id="auto"> Auto-confirm valid tickets</label>
+
+    <div class="row">
+      <input id="manual" placeholder="Type or scan token" autocomplete="off">
+      <button class="dark" onclick="manualCheck()">CHECK</button>
+    </div>
+    <div class="small">Camera not working? Use the box above, or a USB / Bluetooth barcode scanner.</div>
+  </div>
+</div>
+
+<div id="overlay" class="hidden">
+  <div class="big" id="ovIcon"></div>
+  <div class="title" id="ovTitle"></div>
+  <div class="detail" id="ovDetail"></div>
+  <button class="white hidden" id="ovConfirm" onclick="confirmEntry()">CONFIRM ENTRY</button>
+  <button class="ghost" id="ovNext" onclick="next()">NEXT</button>
+</div>
+
+<script>
+  /* ============================================================
+     الحاجة الوحيدة اللي تغيّرها في الملف ده:
+     الزق هنا لينك الـ Web app بتاع Apps Script (اللي آخره /exec)
+     ============================================================ */
+  var API_URL = 'PASTE_YOUR_EXEC_URL_HERE';
+
+  var PIN = '', scanner = null, camOk = false, busy = false, current = '';
+  var lastText = '', lastAt = 0, audio = null, autoTimer = null;
+  function $(id) { return document.getElementById(id); }
+
+  try { $('pin').value = sessionStorage.getItem('sb_pin') || ''; } catch (e) {}
+  $('pin').addEventListener('keydown', function (e) { if (e.key === 'Enter') login(); });
+  $('manual').addEventListener('keydown', function (e) { if (e.key === 'Enter') manualCheck(); });
+
+  /* ---------- الاتصال بالسيرفر ---------- */
+  function api(action, extra) {
+    var payload = { action: action, pin: PIN };
+    for (var k in (extra || {})) payload[k] = extra[k];
+    // text/plain عشان المتصفح ما يعملش preflight (Apps Script مش بيدعمه)
+    return fetch(API_URL, { method: 'POST', body: JSON.stringify(payload) })
+      .then(function (r) { return r.json(); });
+  }
+
+  /* ---------- دخول الموظف ---------- */
+  function login() {
+    var pin = $('pin').value.trim();
+    if (!pin) { $('loginMsg').textContent = 'Enter the staff PIN'; return; }
+    if (API_URL.indexOf('PASTE_') === 0) { $('loginMsg').textContent = 'API_URL is not set in index.html'; return; }
+    try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+
+    $('loginBtn').disabled = true;
+    $('loginMsg').textContent = 'Checking...';
+
+    api('login', { pin: pin })
+      .then(function (r) {
+        $('loginBtn').disabled = false;
+        if (!r.ok) { $('loginMsg').textContent = r.message; return; }
+        PIN = pin;
+        try { sessionStorage.setItem('sb_pin', pin); } catch (e) {}
+        $('loginMsg').textContent = '';
+        $('loginView').classList.add('hidden');
+        $('appView').classList.remove('hidden');
+        setStats(r.stats);
+        startCamera();
+      })
+      .catch(function () {
+        $('loginBtn').disabled = false;
+        $('loginMsg').textContent = 'Connection problem. Try again.';
+      });
+  }
+
+  function logout(msg) {
+    try { sessionStorage.removeItem('sb_pin'); } catch (e) {}
+    try { if (scanner) scanner.stop(); } catch (e) {}
+    scanner = null; camOk = false; busy = false; PIN = '';
+    $('overlay').className = 'hidden';
+    $('appView').classList.add('hidden');
+    $('loginView').classList.remove('hidden');
+    $('loginMsg').textContent = msg || '';
+  }
+
+  /* ---------- الكاميرا ---------- */
+  function startCamera() {
+    if (typeof Html5Qrcode === 'undefined') {
+      $('camMsg').textContent = 'Camera library did not load. Use the box below.';
+      $('manual').focus();
+      return;
+    }
+    scanner = new Html5Qrcode('reader');
+    scanner.start(
+      { facingMode: 'environment' },
+      { fps: 10, qrbox: { width: 240, height: 240 } },
+      onScan,
+      function () {}
+    ).then(function () {
+      camOk = true;
+      $('camMsg').textContent = '';
+    }).catch(function (err) {
+      camOk = false;
+      $('camMsg').textContent = 'Camera blocked (' + err + '). Allow camera access and reload, or use the box below.';
+      $('manual').focus();
+    });
+  }
+
+  function pauseCam()  { try { if (scanner && scanner.getState() === 2) scanner.pause(true); } catch (e) {} }
+  function resumeCam() { try { if (scanner && scanner.getState() === 3) scanner.resume(); } catch (e) {} }
+
+  function onScan(text) {
+    var t = String(text || '').trim();
+    var now = Date.now();
+    if (busy) return;
+    if (t === lastText && now - lastAt < 4000) return; // نفس الكود لسه قدام الكاميرا
+    lastText = t; lastAt = now;
+    check(t);
+  }
+
+  function manualCheck() {
+    var t = $('manual').value.trim();
+    if (!t || busy) return;
+    $('manual').value = '';
+    check(t);
+  }
+
+  /* ---------- الفحص ---------- */
+  function check(token) {
+    busy = true;
+    current = token;
+    pauseCam();
+    show('checking', '⏳', 'CHECKING…', '');
+    api($('auto').checked ? 'confirm' : 'lookup', { token: token }).then(render).catch(netError);
+  }
+
+  function confirmEntry() {
+    show('checking', '⏳', 'CONFIRMING…', '');
+    api('confirm', { token: current }).then(render).catch(netError);
+  }
+
+  function render(r) {
+    if (!r || !r.ok) { logout(r ? r.message : 'Error'); return; }
+    if (r.stats) setStats(r.stats);
+
+    var who = [r.name, r.ticketId, r.phone].filter(Boolean).join('\n');
+
+    if (r.state === 'valid') {
+      beep(true);
+      show('valid', '✅', 'VALID TICKET', who);
+      $('ovConfirm').classList.remove('hidden');
+    } else if (r.state === 'entered') {
+      beep(true);
+      show('entered', '🎉', 'WELCOME!', who);
+      autoTimer = setTimeout(next, 2000);
+    } else if (r.state === 'used') {
+      beep(false);
+      show('used', '⚠️', 'ALREADY USED', [who, r.detail].filter(Boolean).join('\n'));
+    } else {
+      beep(false);
+      show(r.state === 'error' ? 'error' : 'invalid', '⛔', r.message || 'INVALID TICKET', who);
+    }
+  }
+
+  function netError() {
+    beep(false);
+    show('error', '📶', 'CONNECTION PROBLEM', 'Check the internet and scan again');
+  }
+
+  /* ---------- الشاشة ---------- */
+  function show(cls, icon, title, detail) {
+    clearTimeout(autoTimer);
+    $('overlay').className = cls;
+    $('ovIcon').textContent = icon;
+    $('ovTitle').textContent = title;
+    $('ovDetail').textContent = detail;
+    $('ovConfirm').classList.add('hidden');
+    $('ovNext').classList.toggle('hidden', cls === 'checking');
+  }
+
+  function next() {
+    clearTimeout(autoTimer);
+    $('overlay').className = 'hidden';
+    busy = false;
+    current = '';
+    resumeCam();
+    if (!camOk) $('manual').focus();
+  }
+
+  function setStats(s) {
+    if (!s) return;
+    $('inCount').textContent = s.entered;
+    $('totalCount').textContent = s.approved;
+  }
+
+  function beep(ok) {
+    try { if (navigator.vibrate) navigator.vibrate(ok ? 120 : [200, 100, 200]); } catch (e) {}
+    if (!audio) return;
+    try {
+      var o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = ok ? 880 : 200;
+      g.gain.value = 0.2;
+      o.connect(g); g.connect(audio.destination);
+      o.start();
+      o.stop(audio.currentTime + (ok ? 0.15 : 0.45));
+    } catch (e) {}
+  }
+</script>
+</body>
+</html>
